@@ -6,6 +6,11 @@ const screens = {
 
 const MULTIPLE_CHOICE_COUNT = 5;
 const PREVIEW_COUNT = 3;
+const MODE_LABELS = {
+  "multiple-choice": "Multiple choice",
+  word: "Type the whole word",
+  typing: "Type letter by letter",
+};
 // GitHub Pages sites of one user share an origin, so keys need a prefix.
 const STORAGE_PREFIX = "word-trainer:v1:";
 const SPACED_SEPARATOR = /\s+(?:->|[-–—=→])\s+/;
@@ -252,7 +257,7 @@ function startSession() {
   const sample = shuffle(pairs).slice(0, count);
 
   beginSession(
-    { ...state.setup },
+    { ...state.setup, specialLetters: getSpecialLetters(pairs.map((pair) => pair.answer)) },
     sample.map((pair) => buildPromptItem(pair, pairs))
   );
 }
@@ -280,6 +285,7 @@ function beginSession(config, items) {
     currentIndex: 0,
     selectedChoice: null,
     typingValue: [],
+    typedText: "",
     feedback: null,
     correctCount: 0,
     hintedCount: 0,
@@ -304,6 +310,7 @@ function initializeTypingState() {
 
   state.session.selectedChoice = null;
   state.session.feedback = null;
+  state.session.typedText = "";
   state.session.typingValue = currentItem.answer.split("").map((character) => {
     if (character === " ") {
       return " ";
@@ -439,8 +446,12 @@ function renderSetupScreen(status = null) {
         <div class="field-card">
           <label for="answer-mode">Answer mode</label>
           <select id="answer-mode" name="answerMode">
-            <option value="multiple-choice" ${state.setup.answerMode === "multiple-choice" ? "selected" : ""}>Multiple choice</option>
-            <option value="typing" ${state.setup.answerMode === "typing" ? "selected" : ""}>Type per letter</option>
+            ${Object.entries(MODE_LABELS)
+              .map(
+                ([mode, label]) =>
+                  `<option value="${mode}" ${state.setup.answerMode === mode ? "selected" : ""}>${label}</option>`
+              )
+              .join("")}
           </select>
         </div>
 
@@ -520,9 +531,10 @@ function renderExerciseScreen() {
   }
 
   writeStored("session", state.session);
-  const isTypingMode = state.session.config.answerMode === "typing";
+  const { answerMode } = state.session.config;
+  const isTypingMode = answerMode === "typing";
+  const isChoiceMode = answerMode === "multiple-choice";
   const validated = Boolean(item.evaluation);
-  const canValidate = isTypingMode && getUserTypingAnswer().length === item.answer.length;
 
   screens.exercise.innerHTML = `
     <h2 class="screen-title">Exercise</h2>
@@ -538,7 +550,9 @@ function renderExerciseScreen() {
         ${
           isTypingMode
             ? renderTypingMarkup(item)
-            : `
+            : !isChoiceMode
+              ? renderWordMarkup(item, validated)
+              : `
               <div class="choice-list">
                 ${item.choices
                   .map((choice, index) => {
@@ -574,9 +588,9 @@ function renderExerciseScreen() {
           ${
             validated
               ? `<button type="button" class="button button-primary" id="next-button">${state.session.currentIndex + 1 === state.session.items.length ? "See results" : "Next word"}</button>`
-              : isTypingMode
-                ? `<button type="button" class="button button-primary" id="validate-button" ${canValidate ? "" : "disabled"}>Validate</button>`
-                : ""
+              : isChoiceMode
+                ? ""
+                : `<button type="button" class="button button-primary" id="validate-button" ${canValidate() ? "" : "disabled"}>Validate</button>`
           }
           <button type="button" class="button button-ghost" id="restart-button">Back to setup</button>
         </div>
@@ -584,24 +598,26 @@ function renderExerciseScreen() {
         ${
           state.session.feedback
             ? `
-              <div class="feedback-block ${state.session.feedback.correct ? "correct" : "incorrect"}">
+              <div class="feedback-block ${state.session.feedback.verdict}">
                 ${escapeHtml(state.session.feedback.message)}
               </div>
             `
             : ""
         }
         <p class="keyboard-hint">
-          Keyboard: ${isTypingMode ? "" : `<kbd>1</kbd>–<kbd>${item.choices.length}</kbd> to answer, `}<kbd>Enter</kbd> ${isTypingMode ? "to validate and continue" : "for the next word"}
+          Keyboard: ${isChoiceMode ? `<kbd>1</kbd>–<kbd>${item.choices.length}</kbd> to answer, ` : ""}<kbd>Enter</kbd> ${isChoiceMode ? "for the next word" : "to validate and continue"}
         </p>
       </div>
     </div>
   `;
 
-  bindExerciseEvents(item, isTypingMode, validated);
+  bindExerciseEvents(item, validated);
   if (validated) {
     screens.exercise.querySelector("#next-button").focus();
   } else if (isTypingMode) {
     focusFirstEditableSlot();
+  } else if (!isChoiceMode) {
+    screens.exercise.querySelector("#word-input").focus();
   }
 }
 
@@ -650,7 +666,84 @@ function renderTypingMarkup(item) {
   `;
 }
 
-function bindExerciseEvents(item, isTypingMode, validated) {
+function renderWordMarkup(item, validated) {
+  const hintTarget = getHintTarget(item.answer);
+  const shown = item.revealedPositions.length;
+  const letters = state.session.config.specialLetters ?? [];
+
+  return `
+    <div class="word-entry">
+      <input
+        id="word-input"
+        type="text"
+        aria-label="Your translation"
+        placeholder="Your translation"
+        autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck="false"
+        value="${escapeHtml(state.session.typedText)}"
+        ${validated ? "disabled" : ""}
+      />
+      ${shown ? `<p class="word-hint">Starts with: <strong>${escapeHtml(hintTarget.slice(0, shown))}${shown < hintTarget.length ? "…" : ""}</strong></p>` : ""}
+      ${
+        validated
+          ? ""
+          : `
+            ${
+              letters.length
+                ? `<div class="special-letters">${letters
+                    .map((letter) => `<button type="button" class="reveal-button" data-letter="${letter}">${letter}</button>`)
+                    .join("")}</div>`
+                : ""
+            }
+            <div class="word-help">
+              <button type="button" class="reveal-button" id="hint-button" ${shown >= hintTarget.length ? "disabled" : ""}>Show a letter</button>
+              <button type="button" class="reveal-button" id="give-up-button">Show answer</button>
+            </div>
+          `
+      }
+    </div>
+  `;
+}
+
+function bindWordEvents(item) {
+  const input = screens.exercise.querySelector("#word-input");
+  const setText = (text) => {
+    state.session.typedText = text;
+    updateValidateButtonState();
+  };
+  input.setSelectionRange(input.value.length, input.value.length);
+  input.addEventListener("input", () => setText(input.value));
+
+  screens.exercise.querySelectorAll("[data-letter]").forEach((button) => {
+    button.addEventListener("click", () => {
+      input.setRangeText(button.dataset.letter, input.selectionStart, input.selectionEnd, "end");
+      setText(input.value);
+      input.focus();
+    });
+  });
+
+  screens.exercise.querySelector("#hint-button").addEventListener("click", () => {
+    const hintTarget = getHintTarget(item.answer);
+    let index = item.revealedPositions.length;
+    do {
+      item.revealedPositions.push(index);
+      index += 1;
+      // A space alone is no hint, so show the letter after it as well.
+    } while (index < hintTarget.length && hintTarget[index - 1] === " ");
+    state.session.revealCount += 1;
+    renderExerciseScreen();
+  });
+
+  screens.exercise.querySelector("#give-up-button").addEventListener("click", () => {
+    setText("");
+    validateCurrentAnswer();
+  });
+}
+
+function bindExerciseEvents(item, validated) {
+  const { answerMode } = state.session.config;
   const restartButton = screens.exercise.querySelector("#restart-button");
   restartButton.addEventListener("click", () => {
     state.session = null;
@@ -665,7 +758,9 @@ function bindExerciseEvents(item, isTypingMode, validated) {
     return;
   }
 
-  if (isTypingMode) {
+  if (answerMode === "word") {
+    bindWordEvents(item);
+  } else if (answerMode === "typing") {
     const inputs = [...screens.exercise.querySelectorAll("[data-slot-index]")];
     typingInputs = inputs;
     inputs.forEach((input) => {
@@ -722,7 +817,7 @@ function handleExerciseShortcut(event) {
     if (item.evaluation) {
       event.preventDefault();
       goToNextItem();
-    } else if (state.session.config.answerMode === "typing" && getUserTypingAnswer().length === item.answer.length) {
+    } else if (canValidate()) {
       event.preventDefault();
       validateCurrentAnswer();
     }
@@ -868,16 +963,43 @@ function getUserTypingAnswer() {
     .join("");
 }
 
+function getUserAnswer() {
+  switch (state.session.config.answerMode) {
+    case "typing":
+      return getUserTypingAnswer();
+    case "word":
+      return state.session.typedText.trim();
+    default:
+      return state.session.selectedChoice;
+  }
+}
+
+function canValidate() {
+  switch (state.session.config.answerMode) {
+    case "typing":
+      return getUserTypingAnswer().length === getCurrentItem().answer.length;
+    case "word":
+      return getUserAnswer() !== "";
+    default:
+      return false;
+  }
+}
+
 function updateValidateButtonState() {
   const button = screens.exercise.querySelector("#validate-button");
-  if (!button) {
-    return;
+  if (button) {
+    button.disabled = !canValidate();
   }
-  const item = getCurrentItem();
-  if (!item) {
-    return;
+}
+
+function evaluateAnswer(item, userAnswer) {
+  const answers = [item.answer, ...item.otherAnswers];
+  if (state.session.config.answerMode === "word") {
+    return matchWholeWord(userAnswer, answers);
   }
-  button.disabled = getUserTypingAnswer().length !== item.answer.length;
+  const userKey = normalizeForComparison(userAnswer);
+  const isCorrect = answers.some((answer) => normalizeForComparison(answer) === userKey);
+  return { verdict: isCorrect ? "correct" : "incorrect", hint: "" };
 }
 
 function validateCurrentAnswer() {
@@ -886,12 +1008,9 @@ function validateCurrentAnswer() {
     return;
   }
 
-  const userAnswer =
-    state.session.config.answerMode === "typing" ? getUserTypingAnswer() : state.session.selectedChoice;
-  const userKey = normalizeForComparison(userAnswer);
-  const isCorrect = [item.answer, ...item.otherAnswers].some(
-    (answer) => normalizeForComparison(answer) === userKey
-  );
+  const userAnswer = getUserAnswer();
+  const { verdict, hint } = evaluateAnswer(item, userAnswer);
+  const isCorrect = verdict === "correct";
   const revealed = item.revealedPositions.length;
   const alsoCorrect = item.otherAnswers.length ? ` Also correct: ${item.otherAnswers.join(" | ")}` : "";
 
@@ -907,7 +1026,7 @@ function validateCurrentAnswer() {
       state.session.correctCount += 1;
     }
     state.session.feedback = {
-      correct: true,
+      verdict,
       message: `${revealed ? "Correct, with revealed letters." : "Correct."} ${item.prompt} = ${item.answer}.${alsoCorrect}`,
     };
   } else {
@@ -915,10 +1034,11 @@ function validateCurrentAnswer() {
       prompt: item.prompt,
       expected: [item.answer, ...item.otherAnswers].join(" | "),
       actual: userAnswer || "(no answer)",
+      almost: verdict === "almost",
     });
     state.session.feedback = {
-      correct: false,
-      message: `Incorrect. Correct answer: ${item.answer}.${alsoCorrect}`,
+      verdict,
+      message: `${verdict === "almost" ? `Almost. ${hint}` : "Incorrect."} Correct answer: ${item.answer}.${alsoCorrect}`,
     };
   }
 
@@ -946,17 +1066,16 @@ function renderResultsScreen() {
   const total = state.session?.items.length ?? 0;
   const correct = state.session?.correctCount ?? 0;
   const mistakes = state.session?.mistakes ?? [];
+  const almostCount = mistakes.filter((mistake) => mistake.almost).length;
   const retryCount = getItemsToRetry().length;
   const accuracy = total ? Math.round((correct / total) * 100) : 0;
 
   screens.results.innerHTML = `
     <h2 class="screen-title">Session summary</h2>
     <p class="summary-copy">
-      ${escapeHtml(state.datasetMeta.sourceLabel)} in
-      ${escapeHtml(state.session.config.direction === "direct" ? "direct" : "backward")}
-      mode with
-      ${escapeHtml(state.session.config.answerMode === "typing" ? "type per letter" : "multiple choice")}
-      answers.
+      ${escapeHtml(state.datasetMeta.sourceLabel)},
+      ${state.session.config.direction === "direct" ? "direct" : "backward"} translation.
+      ${MODE_LABELS[state.session.config.answerMode]}.
     </p>
 
     <div class="summary-card">
@@ -975,8 +1094,18 @@ function renderResultsScreen() {
         </div>
         <div class="stat-box">
           <p class="stat-label">Mistakes</p>
-          <p class="stat-value">${mistakes.length}</p>
+          <p class="stat-value">${mistakes.length - almostCount}</p>
         </div>
+        ${
+          almostCount
+            ? `
+              <div class="stat-box">
+                <p class="stat-label">Almost right</p>
+                <p class="stat-value">${almostCount}</p>
+              </div>
+            `
+            : ""
+        }
         <div class="stat-box">
           <p class="stat-label">Accuracy</p>
           <p class="stat-value">${accuracy}%</p>
@@ -995,7 +1124,7 @@ function renderResultsScreen() {
               .map(
                 (mistake, index) => `
                   <article class="mistake-card">
-                    <h3>Mistake ${index + 1}</h3>
+                    <h3>${index + 1}. ${mistake.almost ? "Almost right" : "Mistake"}</h3>
                     <p><strong>Prompt:</strong> ${escapeHtml(mistake.prompt)}</p>
                     <p><strong>Your answer:</strong> ${escapeHtml(mistake.actual)}</p>
                     <p><strong>Correct answer:</strong> ${escapeHtml(mistake.expected)}</p>

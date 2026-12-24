@@ -12,9 +12,20 @@ Practise vocabulary from your own word list, in the browser. No account or insta
 Keyboard: `1`–`5` picks an answer in multiple choice. `Enter` validates a typed word
 and moves on to the next one.
 
+### Answer modes
+
+- **Multiple choice:** pick one of up to five answers.
+- **Type the whole word:** any one of several translations separated by `;` or `/` is
+  enough, and text in brackets is optional. So are `the`, `a`, `an` and `to` at the start.
+  A small typo or a wrong or missing German article counts as "almost right": it does not raise
+  accuracy, and the word is offered again for retry.
+- **Type letter by letter:** one box per letter, each of which can be revealed.
+
+### Checking answers
+
 Answers are compared ignoring upper and lower case. If a prompt appears several
 times in the list with different translations, each of them counts as correct;
-in typing mode, only those that fit the letter boxes shown can be entered.
+in letter-by-letter mode, only those that fit the letter boxes shown can be entered.
 Words solved with revealed letters are counted separately and do not raise accuracy.
 
 ## Word list format
