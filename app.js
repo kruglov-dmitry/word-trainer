@@ -265,8 +265,9 @@ function startSession() {
   };
 
   initializeTypingState();
-  renderExerciseScreen();
+  // Show first: a hidden input cannot take focus.
   showScreen("exercise");
+  renderExerciseScreen();
 }
 
 function initializeTypingState() {
@@ -597,7 +598,6 @@ function renderTypingMarkup(item) {
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            maxlength="1"
             value="${escapeHtml(currentValue)}"
             ${isSpace || isRevealed ? "disabled" : ""}
           />
@@ -641,6 +641,7 @@ function bindExerciseEvents(item, isTypingMode, validated) {
     typingInputs = inputs;
     inputs.forEach((input) => {
       input.addEventListener("input", handleTypingInput);
+      input.addEventListener("focus", () => input.select());
       input.addEventListener("keydown", handleTypingKeyDown);
     });
 
@@ -668,8 +669,12 @@ function bindExerciseEvents(item, isTypingMode, validated) {
 function handleTypingInput(event) {
   const input = event.target;
   const index = Number(input.dataset.slotIndex);
-  const rawValue = input.value ?? "";
-  const value = rawValue.slice(-1);
+  // Wait for the letter that follows a dead key, e.g. ¨ then u for ü.
+  if (event.isComposing && /^[¨´`^~]$/.test(event.data ?? "")) {
+    return;
+  }
+  // event.data is the newly typed letter, wherever the cursor was in the slot.
+  const value = (event.data ?? input.value).slice(-1);
   input.value = value;
   state.session.typingValue[index] = value;
 
@@ -973,12 +978,12 @@ function restoreSavedState() {
   try {
     state.session = session;
     const finished = session.currentIndex >= session.items.length;
+    showScreen(finished ? "results" : "exercise");
     if (finished) {
       renderResultsScreen();
     } else {
       renderExerciseScreen();
     }
-    showScreen(finished ? "results" : "exercise");
   } catch {
     state.session = null;
     renderSetupScreen();
