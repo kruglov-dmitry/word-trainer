@@ -2,22 +2,25 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="description" content="Practise vocabulary from your own word list, in the browser." />
+    <meta name="theme-color" content="#f6f5f1" />
     <title>Word Trainer</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/icon-180.png" />
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <div class="page-shell">
-      <main class="app-card">
-        <section id="screen-setup" class="screen">
-          <h1 class="screen-title">Word Trainer</h1>
-          <p class="screen-copy">This app needs JavaScript to run.</p>
-        </section>
-        <section id="screen-exercise" class="screen hidden"></section>
-        <section id="screen-results" class="screen hidden"></section>
-      </main>
-    </div>
+    <main class="app-card">
+      <section id="screen-setup" class="screen">
+        <h1 class="screen-title">Word Trainer</h1>
+        <p class="help-text">This app needs JavaScript to run.</p>
+      </section>
+      <section id="screen-exercise" class="screen hidden"></section>
+      <section id="screen-results" class="screen hidden"></section>
+    </main>
+    <p id="announcer" class="visually-hidden" aria-live="polite"></p>
 
     <script src="./samples.js"></script>
     <script src="./matching.js"></script>

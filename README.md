@@ -9,17 +9,25 @@ Practise vocabulary from your own word list, in the browser. No account or insta
 3. Start the exercise. Mistakes are listed at the end, and you can retry just the
    words you missed or solved with revealed letters.
 
-Keyboard: `1`–`5` picks an answer in multiple choice. `Enter` validates a typed word
+"End" shows the results so far, and you can continue the round from there.
+
+Keyboard: `1`–`5` picks an answer in multiple choice. `Enter` checks a typed word
 and moves on to the next one.
+
+### On a phone
+
+Open the site and choose "Add to Home Screen" (iPhone: Share menu, Android: browser menu).
+It then opens like an app and works offline. On iPhone, load your list after adding it,
+because the home-screen app does not share saved data with Safari.
 
 ### Answer modes
 
 - **Multiple choice:** pick one of up to five answers.
-- **Type the whole word:** any one of several translations separated by `;` or `/` is
+- **Whole word:** any one of several translations separated by `;` or `/` is
   enough, and text in brackets is optional. So are `the`, `a`, `an` and `to` at the start.
   A small typo or a wrong or missing German article counts as "almost right": it does not raise
   accuracy, and the word is offered again for retry.
-- **Type letter by letter:** one box per letter, each of which can be revealed.
+- **Letter by letter:** one box per letter. "Show a letter" reveals the selected box.
 
 ### Checking answers
 
@@ -58,7 +66,7 @@ python3 -m http.server
 
 Every push to `main` publishes the site through `.github/workflows/pages.yml`.
 In a new repository or fork, first set Settings → Pages → Source to "GitHub Actions".
-New site files must be added to the "Collect site files" step.
+New site files must be added to the "Collect site files" step and to `FILES` in `sw.js`.
 
 ## Licence
 

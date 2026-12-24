@@ -8,9 +8,10 @@ const MULTIPLE_CHOICE_COUNT = 5;
 const PREVIEW_COUNT = 3;
 const MODE_LABELS = {
   "multiple-choice": "Multiple choice",
-  word: "Type the whole word",
-  typing: "Type letter by letter",
+  word: "Whole word",
+  typing: "Letter by letter",
 };
+const WORD_COUNTS = [10, 20, 50];
 // GitHub Pages sites of one user share an origin, so keys need a prefix.
 const STORAGE_PREFIX = "word-trainer:v1:";
 const SPACED_SEPARATOR = /\s+(?:->|[-–—=→])\s+/;
@@ -33,7 +34,11 @@ const state = {
   session: null,
 };
 
+const announcer = document.querySelector("#announcer");
+
 let typingInputs = [];
+// The letter box that "Show a letter" applies to.
+let activeSlot = null;
 
 function readStored(key) {
   try {
@@ -192,6 +197,7 @@ function showScreen(screenName) {
   Object.entries(screens).forEach(([name, element]) => {
     element.classList.toggle("hidden", name !== screenName);
   });
+  window.scrollTo(0, 0);
 }
 
 function normalizeForComparison(value) {
@@ -251,8 +257,8 @@ function buildPromptItem(pair, allPairs) {
 }
 
 function startSession() {
-  const requestedCount = Number(state.setup.wordCount);
-  const count = Math.min(requestedCount, state.dataset.length);
+  const { wordCount } = state.setup;
+  const count = wordCount === "all" ? state.dataset.length : Math.min(Number(wordCount), state.dataset.length);
   const pairs = buildPairs(state.dataset, state.setup.direction);
   const sample = shuffle(pairs).slice(0, count);
 
@@ -291,12 +297,43 @@ function beginSession(config, items) {
     hintedCount: 0,
     revealCount: 0,
     mistakes: [],
+    remaining: [],
   };
 
   initializeTypingState();
   // Show first: a hidden input cannot take focus.
   showScreen("exercise");
   renderExerciseScreen();
+}
+
+// Shows results for the words answered so far; the rest can be continued later.
+function endSession() {
+  const { session } = state;
+  const answered = session.items.filter((item) => item.evaluation);
+  if (!answered.length) {
+    returnToSetup();
+    return;
+  }
+  session.remaining = session.items.filter((item) => !item.evaluation);
+  session.items = answered;
+  session.currentIndex = answered.length;
+  renderResultsScreen();
+  showScreen("results");
+}
+
+function continueSession() {
+  const { session } = state;
+  session.items = [...session.items, ...session.remaining];
+  session.remaining = [];
+  initializeTypingState();
+  showScreen("exercise");
+  renderExerciseScreen();
+}
+
+function returnToSetup() {
+  state.session = null;
+  renderSetupScreen();
+  showScreen("setup");
 }
 
 function initializeTypingState() {
@@ -318,14 +355,7 @@ function initializeTypingState() {
     return "";
   });
   typingInputs = [];
-}
-
-function updateSetupFromForm() {
-  const form = screens.setup.querySelector("form");
-  const formData = new FormData(form);
-  state.setup.direction = formData.get("direction");
-  state.setup.answerMode = formData.get("answerMode");
-  state.setup.wordCount = Math.max(1, Math.floor(Number(formData.get("wordCount"))) || 10);
+  activeSlot = null;
 }
 
 function loadWords(text, sourceLabel, { isCsv = false, pasteText = "" } = {}) {
@@ -363,21 +393,32 @@ function loadWords(text, sourceLabel, { isCsv = false, pasteText = "" } = {}) {
   );
 }
 
-function renderDatasetSummary() {
-  if (!state.dataset.length) {
-    return `
-      <div class="status-banner info">
-        New here? Try a sample list:
-        <div class="sample-row">
-          ${SAMPLE_LISTS.map(
-            (sample, index) =>
-              `<button type="button" class="button button-secondary" data-sample-index="${index}">${escapeHtml(sample.label)}</button>`
-          ).join("")}
-        </div>
-      </div>
-    `;
-  }
+function renderListSources() {
+  return `
+    <label class="button button-secondary file-button">
+      Upload a file
+      <input id="upload-file" type="file" class="visually-hidden" accept=".txt,.tsv,.csv,text/plain,text/csv,text/tab-separated-values" />
+    </label>
 
+    <details ${state.pasteText ? "open" : ""}>
+      <summary>Paste words</summary>
+      <textarea id="paste-text" rows="5" aria-label="Words to paste" placeholder="der Apfel = the apple">${escapeHtml(state.pasteText)}</textarea>
+      <button type="button" class="button button-secondary" id="paste-button">Use these words</button>
+    </details>
+
+    <p class="help-text">One pair per line: <code>word - translation</code>, <code>word = translation</code> or separated by a tab.</p>
+
+    <div class="sample-row">
+      <span class="help-text">Samples:</span>
+      ${SAMPLE_LISTS.map(
+        (sample, index) =>
+          `<button type="button" class="chip-button" data-sample-index="${index}">${escapeHtml(sample.label)}</button>`
+      ).join("")}
+    </div>
+  `;
+}
+
+function renderListCard() {
   const { sourceLabel, validLines, invalidLines, duplicateLines, invalidExamples } = state.datasetMeta;
   const counts = [
     `${validLines} word pairs`,
@@ -386,111 +427,150 @@ function renderDatasetSummary() {
   ].filter(Boolean);
 
   return `
-    <div class="status-banner success">
-      <strong>${escapeHtml(sourceLabel)}</strong><br />
-      ${counts.join(", ")}
-      <ul class="preview-list">
-        ${state.dataset
-          .slice(0, PREVIEW_COUNT)
-          .map((entry) => `<li>${escapeHtml(entry.first)} → ${escapeHtml(entry.second)}</li>`)
+    <details class="list-card" ${state.pasteText ? "open" : ""}>
+      <summary>
+        <span class="list-name">
+          <strong>${escapeHtml(sourceLabel)}</strong>
+          <span class="help-text">${counts.join(", ")}</span>
+        </span>
+        <span class="list-change">Change</span>
+      </summary>
+      <div class="list-sources">
+        ${renderListSources()}
+        <div>
+          <p class="help-text">First words in this list:</p>
+          <ul class="preview-list">
+            ${state.dataset
+              .slice(0, PREVIEW_COUNT)
+              .map((entry) => `<li>${escapeHtml(entry.first)} → ${escapeHtml(entry.second)}</li>`)
+              .join("")}
+          </ul>
+        </div>
+        ${
+          invalidExamples.length
+            ? `
+              <details>
+                <summary>Examples of skipped lines</summary>
+                ${invalidExamples.map((line) => escapeHtml(line)).join("<br />")}
+              </details>
+            `
+            : ""
+        }
+        <button type="button" class="link-button" id="remove-list-button">Remove list</button>
+      </div>
+    </details>
+  `;
+}
+
+function renderOptions(name, legend, options, selected, className = "") {
+  return `
+    <fieldset class="option-group ${className}">
+      <legend>${legend}</legend>
+      <div class="options">
+        ${options
+          .map(
+            ({ value, label }) => `
+              <label class="option">
+                <input type="radio" class="visually-hidden" name="${name}" value="${value}" ${value === selected ? "checked" : ""} />
+                <span>${escapeHtml(label)}</span>
+              </label>
+            `
+          )
           .join("")}
-      </ul>
-      ${
-        invalidExamples.length
-          ? `
-            <details>
-              <summary>Examples of skipped lines</summary>
-              ${invalidExamples.map((line) => escapeHtml(line)).join("<br />")}
-            </details>
-          `
-          : ""
-      }
-      <button type="button" class="link-button" id="remove-list-button">Remove list</button>
-    </div>
+      </div>
+    </fieldset>
+  `;
+}
+
+function renderSettings() {
+  const total = state.dataset.length;
+  const [example] = state.dataset;
+  const counts = WORD_COUNTS.filter((count) => count < total);
+  // A saved choice that does not fit this list falls back to the closest option.
+  const selectedCount = counts.includes(Number(state.setup.wordCount))
+    ? String(state.setup.wordCount)
+    : state.setup.wordCount === "all" || state.setup.wordCount >= total
+      ? "all"
+      : String(counts[0]);
+  state.setup.wordCount = selectedCount === "all" ? state.setup.wordCount : Number(selectedCount);
+
+  return `
+    <form id="setup-form">
+      ${renderOptions(
+        "direction",
+        "Direction",
+        [
+          { value: "direct", label: `${example.first} → ${example.second}` },
+          { value: "backward", label: `${example.second} → ${example.first}` },
+        ],
+        state.setup.direction,
+        "is-stacked"
+      )}
+      ${renderOptions(
+        "answerMode",
+        "How to answer",
+        Object.entries(MODE_LABELS).map(([value, label]) => ({ value, label })),
+        state.setup.answerMode
+      )}
+      ${renderOptions(
+        "wordCount",
+        "Words per round",
+        [
+          ...counts.map((count) => ({ value: String(count), label: String(count) })),
+          { value: "all", label: `All ${total}` },
+        ],
+        selectedCount
+      )}
+      <div class="action-bar is-sticky">
+        <button type="submit" class="button button-primary">Start</button>
+      </div>
+    </form>
   `;
 }
 
 function renderSetupScreen(status = null) {
   writeStored("session", null);
   const hasDataset = state.dataset.length > 0;
-  const maxWords = state.dataset.length;
-  const requestedValue = hasDataset ? Math.min(state.setup.wordCount, maxWords) : state.setup.wordCount;
 
   screens.setup.innerHTML = `
     <h1 class="screen-title">Word Trainer</h1>
-    <p class="screen-copy">Practise your own word list. Your words stay in this browser.</p>
     ${status ? `<div class="status-banner ${status.type}" role="alert">${escapeHtml(status.message)}</div>` : ""}
-    ${renderDatasetSummary()}
-
-    <form id="setup-form">
-      <div class="setup-grid">
-        <div class="field-card">
-          <label for="upload-file">${hasDataset ? "Use another file" : "Upload a file"}</label>
-          <input id="upload-file" type="file" accept=".txt,.tsv,.csv,text/plain,text/csv" />
-          <p class="field-help">One pair per line: <code>word [tab] translation</code>, <code>word - translation</code> or <code>word = translation</code></p>
-          <details ${state.pasteText ? "open" : ""}>
-            <summary>Or paste words</summary>
-            <textarea id="paste-text" rows="6" aria-label="Words to paste" placeholder="der Apfel = the apple">${escapeHtml(state.pasteText)}</textarea>
-            <button type="button" class="button button-secondary" id="paste-button">Use these words</button>
-          </details>
-        </div>
-
-        <div class="field-card">
-          <label for="direction">Translation direction</label>
-          <select id="direction" name="direction">
-            <option value="direct" ${state.setup.direction === "direct" ? "selected" : ""}>Direct: column 1 -> column 2</option>
-            <option value="backward" ${state.setup.direction === "backward" ? "selected" : ""}>Backward: column 2 -> column 1</option>
-          </select>
-        </div>
-
-        <div class="field-card">
-          <label for="answer-mode">Answer mode</label>
-          <select id="answer-mode" name="answerMode">
-            ${Object.entries(MODE_LABELS)
-              .map(
-                ([mode, label]) =>
-                  `<option value="${mode}" ${state.setup.answerMode === mode ? "selected" : ""}>${label}</option>`
-              )
-              .join("")}
-          </select>
-        </div>
-
-        <div class="field-card">
-          <label for="word-count">Number of random pairs</label>
-          <input
-            id="word-count"
-            name="wordCount"
-            type="number"
-            min="1"
-            ${hasDataset ? `max="${maxWords}"` : ""}
-            value="${requestedValue}"
-          />
-          ${hasDataset ? `<p class="field-help">Maximum: ${maxWords}</p>` : ""}
-        </div>
-      </div>
-
-      <div class="actions-row">
-        <button type="submit" class="button button-primary" ${hasDataset ? "" : "disabled"}>Start exercise</button>
-      </div>
-    </form>
+    ${
+      hasDataset
+        ? `${renderListCard()}${renderSettings()}`
+        : `
+          <p class="help-text">Practise your own word list. Your words stay in this browser.</p>
+          <div class="list-sources">${renderListSources()}</div>
+        `
+    }
   `;
 
-  const form = screens.setup.querySelector("#setup-form");
-  const uploadInput = screens.setup.querySelector("#upload-file");
-  const pasteInput = screens.setup.querySelector("#paste-text");
+  bindListSourceEvents();
+  if (!hasDataset) {
+    return;
+  }
 
-  // Store choices as they are made, so loading a list does not reset them.
-  form.addEventListener("change", () => {
-    updateSetupFromForm();
+  const form = screens.setup.querySelector("#setup-form");
+  form.addEventListener("change", (event) => {
+    const { name, value } = event.target;
+    state.setup[name] = name === "wordCount" && value !== "all" ? Number(value) : value;
     writeStored("setup", state.setup);
   });
-
   form.addEventListener("submit", (event) => {
     event.preventDefault();
-    updateSetupFromForm();
-    writeStored("setup", state.setup);
     startSession();
   });
+
+  screens.setup.querySelector("#remove-list-button").addEventListener("click", () => {
+    state.dataset = [];
+    writeStored("list", null);
+    renderSetupScreen();
+  });
+}
+
+function bindListSourceEvents() {
+  const uploadInput = screens.setup.querySelector("#upload-file");
+  const pasteInput = screens.setup.querySelector("#paste-text");
 
   uploadInput.addEventListener("change", async () => {
     const file = uploadInput.files?.[0];
@@ -514,12 +594,6 @@ function renderSetupScreen(status = null) {
       loadWords(sample.text, `Sample: ${sample.label}`);
     });
   });
-
-  screens.setup.querySelector("#remove-list-button")?.addEventListener("click", () => {
-    state.dataset = [];
-    writeStored("list", null);
-    renderSetupScreen();
-  });
 }
 
 function renderExerciseScreen() {
@@ -531,139 +605,132 @@ function renderExerciseScreen() {
   }
 
   writeStored("session", state.session);
+  const { items, currentIndex, feedback } = state.session;
   const { answerMode } = state.session.config;
-  const isTypingMode = answerMode === "typing";
   const isChoiceMode = answerMode === "multiple-choice";
   const validated = Boolean(item.evaluation);
+  const answeredCount = currentIndex + (validated ? 1 : 0);
+  const isLast = currentIndex + 1 === items.length;
+
+  let answerHtml = renderWordMarkup(item, validated);
+  if (isChoiceMode) {
+    answerHtml = renderChoiceMarkup(item, validated);
+  } else if (answerMode === "typing") {
+    answerHtml = renderTypingMarkup(item, validated);
+  }
+
+  let buttonHtml = "";
+  if (validated) {
+    buttonHtml = `<button type="button" class="button button-primary" id="next-button">${isLast ? "See results" : "Next word"}</button>`;
+  } else if (!isChoiceMode) {
+    buttonHtml = `<button type="button" class="button button-primary" id="validate-button" ${canValidate() ? "" : "disabled"}>Check</button>`;
+  }
 
   screens.exercise.innerHTML = `
-    <h2 class="screen-title">Exercise</h2>
-    <p class="screen-copy">${state.session.currentIndex + 1} / ${state.session.items.length}</p>
-
-    <div class="exercise-stack">
-      <div class="exercise-card">
-        <div class="prompt-card">
-          <p class="prompt-label">Translate</p>
-          <h3 class="prompt-word">${escapeHtml(item.prompt)}</h3>
+    <div class="exercise ${isChoiceMode ? "is-choice" : ""}">
+      <div class="top-bar">
+        <button type="button" class="end-button" id="end-button">✕ End</button>
+        <div class="progress" aria-hidden="true">
+          <div style="width: ${(answeredCount / items.length) * 100}%"></div>
         </div>
-
-        ${
-          isTypingMode
-            ? renderTypingMarkup(item)
-            : !isChoiceMode
-              ? renderWordMarkup(item, validated)
-              : `
-              <div class="choice-list">
-                ${item.choices
-                  .map((choice, index) => {
-                    const isSelected = state.session.selectedChoice === choice;
-                    const showCorrect = validated && choice === item.answer;
-                    const showIncorrect = validated && isSelected && choice !== item.answer;
-                    const classNames = [
-                      "choice-button",
-                      isSelected ? "is-selected" : "",
-                      showCorrect ? "is-correct" : "",
-                      showIncorrect ? "is-incorrect" : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" ");
-                    return `
-                      <button
-                        type="button"
-                        class="${classNames}"
-                        data-choice-index="${index}"
-                        ${validated ? "disabled" : ""}
-                      >
-                        <span class="choice-number" aria-hidden="true">${index + 1}</span>
-                        <span>${escapeHtml(choice)}</span>
-                      </button>
-                    `;
-                  })
-                  .join("")}
-              </div>
-            `
-        }
-
-        <div class="answer-actions">
-          ${
-            validated
-              ? `<button type="button" class="button button-primary" id="next-button">${state.session.currentIndex + 1 === state.session.items.length ? "See results" : "Next word"}</button>`
-              : isChoiceMode
-                ? ""
-                : `<button type="button" class="button button-primary" id="validate-button" ${canValidate() ? "" : "disabled"}>Validate</button>`
-          }
-          <button type="button" class="button button-ghost" id="restart-button">Back to setup</button>
-        </div>
-
-        ${
-          state.session.feedback
-            ? `
-              <div class="feedback-block ${state.session.feedback.verdict}">
-                ${escapeHtml(state.session.feedback.message)}
-              </div>
-            `
-            : ""
-        }
-        <p class="keyboard-hint">
-          Keyboard: ${isChoiceMode ? `<kbd>1</kbd>–<kbd>${item.choices.length}</kbd> to answer, ` : ""}<kbd>Enter</kbd> ${isChoiceMode ? "for the next word" : "to validate and continue"}
-        </p>
+        <span class="progress-count">${currentIndex + 1} / ${items.length}</span>
       </div>
+
+      <h1 class="prompt-word">${escapeHtml(item.prompt)}</h1>
+      ${answerHtml}
+
+      <div class="action-bar ${isChoiceMode && validated ? "is-sticky" : ""}">
+        ${feedback ? `<div class="feedback-block ${feedback.verdict}">${escapeHtml(feedback.message)}</div>` : ""}
+        ${buttonHtml}
+      </div>
+      ${
+        isChoiceMode || validated
+          ? ""
+          : `
+            <div class="word-help">
+              <button type="button" class="chip-button" id="hint-button" ${canShowLetter(item) ? "" : "disabled"}>Show a letter</button>
+              <button type="button" class="chip-button" id="give-up-button">Show answer</button>
+            </div>
+          `
+      }
+      <p class="keyboard-hint">
+        ${isChoiceMode ? `<kbd>1</kbd>–<kbd>${item.choices.length}</kbd> to answer, ` : ""}<kbd>Enter</kbd> ${isChoiceMode ? "for the next word" : "to check and continue"}
+      </p>
     </div>
   `;
 
   bindExerciseEvents(item, validated);
-  if (validated) {
-    screens.exercise.querySelector("#next-button").focus();
-  } else if (isTypingMode) {
+  if (answerMode === "word") {
+    // Focus stays in the field after checking, so a phone keyboard stays open
+    // and its Enter key moves on to the next word.
+    screens.exercise.querySelector("#word-input").focus({ preventScroll: true });
+  } else if (validated) {
+    screens.exercise.querySelector("#next-button").focus({ preventScroll: true });
+  } else if (answerMode === "typing") {
     focusFirstEditableSlot();
-  } else if (!isChoiceMode) {
-    screens.exercise.querySelector("#word-input").focus();
   }
 }
 
-function renderTypingMarkup(item) {
-  const answerChars = item.answer.split("");
-  const slots = answerChars
-    .map((character, index) => {
-      const isSpace = character === " ";
-      const isRevealed = item.revealedPositions.includes(index);
-      const currentValue = isSpace
-        ? " "
-        : isRevealed
-          ? character
-          : state.session.typingValue[index] ?? "";
-
-      return `
-        <div class="slot-wrap">
-          <input
-            class="letter-slot ${isSpace ? "is-static" : ""} ${isRevealed ? "is-revealed" : ""}"
-            data-slot-index="${index}"
-            type="text"
-            inputmode="text"
-            autocomplete="off"
-            autocapitalize="off"
-            spellcheck="false"
-            value="${escapeHtml(currentValue)}"
-            ${isSpace || isRevealed ? "disabled" : ""}
-          />
-          <button
-            type="button"
-            class="reveal-button ${isSpace || isRevealed ? "is-used" : ""}"
-            data-reveal-index="${index}"
-            ${isSpace || isRevealed ? "disabled" : ""}
-          >
-            ${isSpace ? "Space" : isRevealed ? "Shown" : "Reveal"}
-          </button>
-        </div>
-      `;
-    })
-    .join("");
-
+function renderChoiceMarkup(item, validated) {
   return `
-    <div class="letter-grid">
-      <div class="slots-row reveal-grid">${slots}</div>
+    <div class="choice-list">
+      ${item.choices
+        .map((choice, index) => {
+          const isCorrect = validated && choice === item.answer;
+          const isWrong = validated && !isCorrect && choice === state.session.selectedChoice;
+          const mark = isCorrect ? "✓" : isWrong ? "✗" : "";
+          return `
+            <button
+              type="button"
+              class="choice-button ${isCorrect ? "is-correct" : ""} ${isWrong ? "is-incorrect" : ""}"
+              data-choice-index="${index}"
+              ${validated ? "disabled" : ""}
+            >
+              <span class="choice-number" aria-hidden="true">${index + 1}</span>
+              <span class="choice-text">${escapeHtml(choice)}</span>
+              ${mark ? `<span class="choice-mark">${mark}</span>` : ""}
+            </button>
+          `;
+        })
+        .join("")}
     </div>
   `;
+}
+
+function renderTypingMarkup(item, validated) {
+  let index = 0;
+  const words = item.answer.split(" ").map((word) => {
+    const slots = word
+      .split("")
+      .map((character) => {
+        const slotIndex = index;
+        index += 1;
+        const isRevealed = item.revealedPositions.includes(slotIndex);
+        const value = isRevealed ? character : state.session.typingValue[slotIndex] ?? "";
+        return `
+          <input
+            class="letter-slot ${isRevealed ? "is-revealed" : ""}"
+            data-slot-index="${slotIndex}"
+            aria-label="Letter ${slotIndex + 1}"
+            type="text"
+            inputmode="text"
+            enterkeyhint="done"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            value="${escapeHtml(value)}"
+            ${isRevealed || validated ? "disabled" : ""}
+          />
+        `;
+      })
+      .join("");
+    // Skip the space between words.
+    index += 1;
+    return `<div class="letter-word">${slots}</div>`;
+  });
+
+  return `<div class="letter-words">${words.join("")}</div>`;
 }
 
 function renderWordMarkup(item, validated) {
@@ -678,33 +745,29 @@ function renderWordMarkup(item, validated) {
         type="text"
         aria-label="Your translation"
         placeholder="Your translation"
+        enterkeyhint="${validated ? "next" : "done"}"
         autocomplete="off"
         autocapitalize="off"
         autocorrect="off"
         spellcheck="false"
-        value="${escapeHtml(state.session.typedText)}"
-        ${validated ? "disabled" : ""}
+        value="${escapeHtml(state.session.typedText ?? "")}"
       />
-      ${shown ? `<p class="word-hint">Starts with: <strong>${escapeHtml(hintTarget.slice(0, shown))}${shown < hintTarget.length ? "…" : ""}</strong></p>` : ""}
+      ${shown && !validated ? `<p class="word-hint">Starts with: <strong>${escapeHtml(hintTarget.slice(0, shown))}${shown < hintTarget.length ? "…" : ""}</strong></p>` : ""}
       ${
-        validated
-          ? ""
-          : `
-            ${
-              letters.length
-                ? `<div class="special-letters">${letters
-                    .map((letter) => `<button type="button" class="reveal-button" data-letter="${letter}">${letter}</button>`)
-                    .join("")}</div>`
-                : ""
-            }
-            <div class="word-help">
-              <button type="button" class="reveal-button" id="hint-button" ${shown >= hintTarget.length ? "disabled" : ""}>Show a letter</button>
-              <button type="button" class="reveal-button" id="give-up-button">Show answer</button>
-            </div>
-          `
+        letters.length && !validated
+          ? `<div class="special-letters">${letters
+              .map((letter) => `<button type="button" class="chip-button" data-letter="${letter}">${letter}</button>`)
+              .join("")}</div>`
+          : ""
       }
     </div>
   `;
+}
+
+function canShowLetter(item) {
+  return state.session.config.answerMode === "word"
+    ? item.revealedPositions.length < getHintTarget(item.answer).length
+    : findNextEditableSlot(0) !== null;
 }
 
 function bindWordEvents(item) {
@@ -735,44 +798,41 @@ function bindWordEvents(item) {
     state.session.revealCount += 1;
     renderExerciseScreen();
   });
-
-  screens.exercise.querySelector("#give-up-button").addEventListener("click", () => {
-    setText("");
-    validateCurrentAnswer();
-  });
 }
 
 function bindExerciseEvents(item, validated) {
   const { answerMode } = state.session.config;
-  const restartButton = screens.exercise.querySelector("#restart-button");
-  restartButton.addEventListener("click", () => {
-    state.session = null;
-    renderSetupScreen();
-    showScreen("setup");
-  });
+  screens.exercise.querySelector("#end-button").addEventListener("click", endSession);
 
   if (validated) {
     screens.exercise.querySelector("#next-button").addEventListener("click", () => {
       goToNextItem();
     });
+    if (answerMode === "word") {
+      const input = screens.exercise.querySelector("#word-input");
+      input.addEventListener("input", () => {
+        input.value = state.session.typedText;
+      });
+    }
     return;
   }
 
   if (answerMode === "word") {
     bindWordEvents(item);
   } else if (answerMode === "typing") {
-    const inputs = [...screens.exercise.querySelectorAll("[data-slot-index]")];
-    typingInputs = inputs;
-    inputs.forEach((input) => {
+    typingInputs = [];
+    screens.exercise.querySelectorAll("[data-slot-index]").forEach((input) => {
+      const index = Number(input.dataset.slotIndex);
+      typingInputs[index] = input;
       input.addEventListener("input", handleTypingInput);
-      input.addEventListener("focus", () => input.select());
+      input.addEventListener("focus", () => {
+        activeSlot = index;
+        input.select();
+      });
       input.addEventListener("keydown", handleTypingKeyDown);
     });
 
-    const revealButtons = screens.exercise.querySelectorAll("[data-reveal-index]");
-    revealButtons.forEach((button) => {
-      button.addEventListener("click", handleRevealLetter);
-    });
+    screens.exercise.querySelector("#hint-button").addEventListener("click", handleRevealLetter);
   } else {
     const choiceButtons = screens.exercise.querySelectorAll("[data-choice-index]");
     choiceButtons.forEach((button) => {
@@ -784,6 +844,10 @@ function bindExerciseEvents(item, validated) {
 
   screens.exercise.querySelector("#validate-button")?.addEventListener("click", () => {
     validateCurrentAnswer();
+  });
+  screens.exercise.querySelector("#give-up-button")?.addEventListener("click", () => {
+    state.session.typedText = "";
+    validateCurrentAnswer("");
   });
 }
 
@@ -885,11 +949,11 @@ function handleTypingKeyDown(event) {
   }
 }
 
-function handleRevealLetter(event) {
-  const button = event.target;
-  const index = Number(button.dataset.revealIndex);
+// Reveals the letter in the selected box, or in the next box still hidden.
+function handleRevealLetter() {
   const item = getCurrentItem();
-  if (!item || item.revealedPositions.includes(index)) {
+  const index = findNextEditableSlot(activeSlot ?? 0) ?? findNextEditableSlot(0);
+  if (index === null) {
     return;
   }
 
@@ -897,6 +961,7 @@ function handleRevealLetter(event) {
   state.session.typingValue[index] = item.answer[index];
   state.session.revealCount += 1;
   renderExerciseScreen();
+  focusNextEditableSlot(index + 1);
 }
 
 function findNextEditableSlot(startIndex) {
@@ -1002,13 +1067,12 @@ function evaluateAnswer(item, userAnswer) {
   return { verdict: isCorrect ? "correct" : "incorrect", hint: "" };
 }
 
-function validateCurrentAnswer() {
+function validateCurrentAnswer(userAnswer = getUserAnswer()) {
   const item = getCurrentItem();
   if (!item || item.evaluation) {
     return;
   }
 
-  const userAnswer = getUserAnswer();
   const { verdict, hint } = evaluateAnswer(item, userAnswer);
   const isCorrect = verdict === "correct";
   const revealed = item.revealedPositions.length;
@@ -1042,6 +1106,7 @@ function validateCurrentAnswer() {
     };
   }
 
+  announcer.textContent = state.session.feedback.message;
   renderExerciseScreen();
 }
 
@@ -1050,6 +1115,7 @@ function goToNextItem() {
     return;
   }
 
+  announcer.textContent = "";
   state.session.currentIndex += 1;
   if (state.session.currentIndex >= state.session.items.length) {
     renderResultsScreen();
@@ -1058,113 +1124,62 @@ function goToNextItem() {
   }
 
   initializeTypingState();
+  window.scrollTo(0, 0);
   renderExerciseScreen();
 }
 
 function renderResultsScreen() {
   writeStored("session", state.session);
-  const total = state.session?.items.length ?? 0;
-  const correct = state.session?.correctCount ?? 0;
-  const mistakes = state.session?.mistakes ?? [];
+  const { items, correctCount, hintedCount, mistakes } = state.session;
+  const total = items.length;
+  const accuracy = total ? Math.round((correctCount / total) * 100) : 0;
   const almostCount = mistakes.filter((mistake) => mistake.almost).length;
+  const wrongCount = mistakes.length - almostCount;
   const retryCount = getItemsToRetry().length;
-  const accuracy = total ? Math.round((correct / total) * 100) : 0;
+  const remainingCount = state.session.remaining?.length ?? 0;
+  const details = [
+    hintedCount ? `${hintedCount} with hints` : "",
+    almostCount ? `${almostCount} almost right` : "",
+    wrongCount ? `${wrongCount} wrong` : "",
+  ].filter(Boolean);
 
   screens.results.innerHTML = `
-    <h2 class="screen-title">Session summary</h2>
-    <p class="summary-copy">
-      ${escapeHtml(state.datasetMeta.sourceLabel)},
-      ${state.session.config.direction === "direct" ? "direct" : "backward"} translation.
-      ${MODE_LABELS[state.session.config.answerMode]}.
-    </p>
-
-    <div class="summary-card">
-      <div class="stats-grid">
-        <div class="stat-box">
-          <p class="stat-label">Total words</p>
-          <p class="stat-value">${total}</p>
-        </div>
-        <div class="stat-box">
-          <p class="stat-label">Correct</p>
-          <p class="stat-value">${correct}</p>
-        </div>
-        <div class="stat-box">
-          <p class="stat-label">Correct with hints</p>
-          <p class="stat-value">${state.session.hintedCount}</p>
-        </div>
-        <div class="stat-box">
-          <p class="stat-label">Mistakes</p>
-          <p class="stat-value">${mistakes.length - almostCount}</p>
-        </div>
-        ${
-          almostCount
-            ? `
-              <div class="stat-box">
-                <p class="stat-label">Almost right</p>
-                <p class="stat-value">${almostCount}</p>
-              </div>
-            `
-            : ""
-        }
-        <div class="stat-box">
-          <p class="stat-label">Accuracy</p>
-          <p class="stat-value">${accuracy}%</p>
-        </div>
-        <div class="stat-box">
-          <p class="stat-label">Letters revealed</p>
-          <p class="stat-value">${state.session.revealCount}</p>
-        </div>
-      </div>
-    </div>
-
-    <div class="mistake-list">
-      ${
-        mistakes.length
-          ? mistakes
-              .map(
-                (mistake, index) => `
-                  <article class="mistake-card">
-                    <h3>${index + 1}. ${mistake.almost ? "Almost right" : "Mistake"}</h3>
-                    <p><strong>Prompt:</strong> ${escapeHtml(mistake.prompt)}</p>
-                    <p><strong>Your answer:</strong> ${escapeHtml(mistake.actual)}</p>
-                    <p><strong>Correct answer:</strong> ${escapeHtml(mistake.expected)}</p>
-                  </article>
-                `
-              )
-              .join("")
-          : `
-            <article class="mistake-card">
-              <h3>No mistakes this round</h3>
-              <p>You answered every prompt correctly${state.session.hintedCount ? ", some with revealed letters" : ""}.</p>
-            </article>
-          `
-      }
-    </div>
-
-    <p class="mistake-note">
-      ${retryCount ? "Retry the words you missed, or start" : "Start"} a new random round from the same list.
-    </p>
+    <h1 class="screen-title">${correctCount} of ${total} correct · ${accuracy}%</h1>
+    <p class="help-text">${details.length ? details.join(", ") : "No mistakes. Well done!"}</p>
 
     <div class="result-actions">
-      ${retryCount ? `<button type="button" class="button button-primary" id="retry-button">Retry ${retryCount} missed or hinted ${retryCount === 1 ? "word" : "words"}</button>` : ""}
-      <button type="button" class="button ${retryCount ? "button-secondary" : "button-primary"}" id="same-settings-button">New random round</button>
-      <button type="button" class="button button-secondary" id="back-setup-button">Back to setup</button>
+      ${retryCount ? `<button type="button" class="button button-primary" id="retry-button">Retry ${retryCount} ${retryCount === 1 ? "word" : "words"}</button>` : ""}
+      ${remainingCount ? `<button type="button" class="button button-secondary" id="continue-button">Continue, ${remainingCount} left</button>` : ""}
+      <button type="button" class="button ${retryCount ? "button-secondary" : "button-primary"}" id="same-settings-button">New round</button>
+      <button type="button" class="button button-ghost" id="back-setup-button">Change list or settings</button>
     </div>
+
+    ${
+      mistakes.length
+        ? `
+          <h2 class="section-title">To review</h2>
+          <ul class="mistake-list">
+            ${mistakes
+              .map(
+                (mistake) => `
+                  <li>
+                    <p><strong>${escapeHtml(mistake.prompt)}</strong> → ${escapeHtml(mistake.expected)}</p>
+                    <p class="help-text">${mistake.almost ? "Almost" : "You"}: ${escapeHtml(mistake.actual)}</p>
+                  </li>
+                `
+              )
+              .join("")}
+          </ul>
+        `
+        : ""
+    }
   `;
 
-  screens.results.querySelector("#retry-button")?.addEventListener("click", () => {
-    startRetrySession();
-  });
-
-  screens.results.querySelector("#same-settings-button").addEventListener("click", () => {
-    startSession();
-  });
-
-  screens.results.querySelector("#back-setup-button").addEventListener("click", () => {
-    state.session = null;
-    renderSetupScreen();
-    showScreen("setup");
-  });
+  const onClick = (id, handler) => screens.results.querySelector(id)?.addEventListener("click", handler);
+  onClick("#retry-button", startRetrySession);
+  onClick("#continue-button", continueSession);
+  onClick("#same-settings-button", startSession);
+  onClick("#back-setup-button", returnToSetup);
 }
 
 function restoreSavedState() {
@@ -1200,3 +1215,8 @@ function restoreSavedState() {
 
 document.addEventListener("keydown", handleExerciseShortcut);
 restoreSavedState();
+
+// Offline support on the published site only, so local edits are never cached.
+if (location.protocol === "https:" && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js").catch(() => {});
+}

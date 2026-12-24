@@ -24,13 +24,12 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check JavaScript syntax
         run: |
-          node --check app.js
-          node --check samples.js
-          node --check matching.js
+          for file in *.js; do node --check "$file"; done
       - name: Collect site files
         run: |
           mkdir _site
-          cp index.html app.js samples.js matching.js styles.css _site/
+          cp -r index.html *.js styles.css manifest.webmanifest icons _site/
+          sed -i "s/__VERSION__/$GITHUB_SHA/" _site/sw.js
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
