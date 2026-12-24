@@ -1,0 +1,46 @@
+# Word Trainer
+
+Practise vocabulary from your own word list, in the browser. No account or installation.
+
+## Use it
+
+1. Upload a file, paste your words, or pick a sample list.
+2. Choose the direction, the answer mode and the number of words.
+3. Start the exercise. Mistakes are listed at the end.
+
+Answers are compared ignoring upper and lower case. If a prompt appears several
+times in the list with different translations, each of them counts as correct;
+in typing mode, only those that fit the letter boxes shown can be entered.
+Words solved with revealed letters are counted separately and do not raise accuracy.
+
+## Word list format
+
+One pair per line, saved as UTF-8 (`.txt`, `.tsv` or `.csv`). These all work:
+
+```
+der Apfel<TAB>the apple
+der Apfel - the apple
+der Apfel = the apple
+```
+
+- Dashes and `=` need a space on both sides.
+- Comma- or semicolon-separated text works in `.csv` files, or when every line has exactly two values.
+- Only the first two columns are used. Exact duplicates are removed.
+- Lines that cannot be split into a pair are skipped, and examples are shown.
+
+## Privacy
+
+Word lists are not sent anywhere. The current list, settings and session are kept in
+this browser's local storage. "Remove list" deletes the saved list.
+
+## Development
+
+Plain HTML, CSS and JavaScript with no build step. Open `index.html`, or run:
+
+```
+python3 -m http.server
+```
+
+Every push to `main` publishes the site through `.github/workflows/pages.yml`.
+In a new repository or fork, first set Settings → Pages → Source to "GitHub Actions".
+New site files must be added to the "Collect site files" step.
