@@ -6,7 +6,11 @@ Practise vocabulary from your own word list, in the browser. No account or insta
 
 1. Upload a file, paste your words, or pick a sample list.
 2. Choose the direction, the answer mode and the number of words.
-3. Start the exercise. Mistakes are listed at the end.
+3. Start the exercise. Mistakes are listed at the end, and you can retry just the
+   words you missed or solved with revealed letters.
+
+Keyboard: `1`–`5` picks an answer in multiple choice. `Enter` validates a typed word
+and moves on to the next one.
 
 Answers are compared ignoring upper and lower case. If a prompt appears several
 times in the list with different translations, each of them counts as correct;
@@ -44,3 +48,7 @@ python3 -m http.server
 Every push to `main` publishes the site through `.github/workflows/pages.yml`.
 In a new repository or fork, first set Settings → Pages → Source to "GitHub Actions".
 New site files must be added to the "Collect site files" step.
+
+## Licence
+
+[MIT](LICENSE)

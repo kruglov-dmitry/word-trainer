@@ -267,6 +267,29 @@ textarea {
   color: var(--text);
 }
 
+.choice-button {
+  display: flex;
+  gap: 12px;
+}
+
+.choice-number {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.keyboard-hint {
+  margin: 14px 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+@media (hover: none) {
+  .keyboard-hint,
+  .choice-number {
+    display: none;
+  }
+}
+
 .choice-button.is-selected {
   background: var(--accent-soft);
   border-color: rgba(11, 110, 79, 0.34);

@@ -251,9 +251,32 @@ function startSession() {
   const pairs = buildPairs(state.dataset, state.setup.direction);
   const sample = shuffle(pairs).slice(0, count);
 
+  beginSession(
+    { ...state.setup },
+    sample.map((pair) => buildPromptItem(pair, pairs))
+  );
+}
+
+function getItemsToRetry() {
+  return state.session.items.filter(
+    (item) => !item.evaluation?.isCorrect || item.revealedPositions.length > 0
+  );
+}
+
+function startRetrySession() {
+  const items = getItemsToRetry().map((item) => ({
+    ...item,
+    choices: shuffle(item.choices),
+    revealedPositions: [],
+    evaluation: null,
+  }));
+  beginSession(state.session.config, shuffle(items));
+}
+
+function beginSession(config, items) {
   state.session = {
-    config: { ...state.setup },
-    items: sample.map((pair) => buildPromptItem(pair, pairs)),
+    config,
+    items,
     currentIndex: 0,
     selectedChoice: null,
     typingValue: [],
@@ -499,9 +522,7 @@ function renderExerciseScreen() {
   writeStored("session", state.session);
   const isTypingMode = state.session.config.answerMode === "typing";
   const validated = Boolean(item.evaluation);
-  const canValidate = isTypingMode
-    ? getUserTypingAnswer().length === item.answer.length
-    : Boolean(state.session.selectedChoice);
+  const canValidate = isTypingMode && getUserTypingAnswer().length === item.answer.length;
 
   screens.exercise.innerHTML = `
     <h2 class="screen-title">Exercise</h2>
@@ -539,7 +560,8 @@ function renderExerciseScreen() {
                         data-choice-index="${index}"
                         ${validated ? "disabled" : ""}
                       >
-                        ${escapeHtml(choice)}
+                        <span class="choice-number" aria-hidden="true">${index + 1}</span>
+                        <span>${escapeHtml(choice)}</span>
                       </button>
                     `;
                   })
@@ -552,7 +574,9 @@ function renderExerciseScreen() {
           ${
             validated
               ? `<button type="button" class="button button-primary" id="next-button">${state.session.currentIndex + 1 === state.session.items.length ? "See results" : "Next word"}</button>`
-              : `<button type="button" class="button button-primary" id="validate-button" ${canValidate ? "" : "disabled"}>Validate</button>`
+              : isTypingMode
+                ? `<button type="button" class="button button-primary" id="validate-button" ${canValidate ? "" : "disabled"}>Validate</button>`
+                : ""
           }
           <button type="button" class="button button-ghost" id="restart-button">Back to setup</button>
         </div>
@@ -566,12 +590,17 @@ function renderExerciseScreen() {
             `
             : ""
         }
+        <p class="keyboard-hint">
+          Keyboard: ${isTypingMode ? "" : `<kbd>1</kbd>–<kbd>${item.choices.length}</kbd> to answer, `}<kbd>Enter</kbd> ${isTypingMode ? "to validate and continue" : "for the next word"}
+        </p>
       </div>
     </div>
   `;
 
   bindExerciseEvents(item, isTypingMode, validated);
-  if (isTypingMode && !validated) {
+  if (validated) {
+    screens.exercise.querySelector("#next-button").focus();
+  } else if (isTypingMode) {
     focusFirstEditableSlot();
   }
 }
@@ -653,17 +682,60 @@ function bindExerciseEvents(item, isTypingMode, validated) {
     const choiceButtons = screens.exercise.querySelectorAll("[data-choice-index]");
     choiceButtons.forEach((button) => {
       button.addEventListener("click", () => {
-        const index = Number(button.dataset.choiceIndex);
-        state.session.selectedChoice = item.choices[index];
-        renderExerciseScreen();
+        answerWithChoice(Number(button.dataset.choiceIndex));
       });
     });
   }
 
-  const validateButton = screens.exercise.querySelector("#validate-button");
-  validateButton.addEventListener("click", () => {
+  screens.exercise.querySelector("#validate-button")?.addEventListener("click", () => {
     validateCurrentAnswer();
   });
+}
+
+function answerWithChoice(index) {
+  state.session.selectedChoice = getCurrentItem().choices[index];
+  validateCurrentAnswer();
+}
+
+function handleExerciseShortcut(event) {
+  const item = getCurrentItem();
+  if (!item) {
+    return;
+  }
+  if (event.repeat) {
+    // Stop a held Enter from clicking through the words.
+    if (event.key === "Enter") {
+      event.preventDefault();
+    }
+    return;
+  }
+  if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) {
+    return;
+  }
+
+  if (event.key === "Enter") {
+    // Other focused buttons keep their normal Enter behaviour.
+    const button = event.target.closest?.("button");
+    if (button && button.id !== "next-button") {
+      return;
+    }
+    if (item.evaluation) {
+      event.preventDefault();
+      goToNextItem();
+    } else if (state.session.config.answerMode === "typing" && getUserTypingAnswer().length === item.answer.length) {
+      event.preventDefault();
+      validateCurrentAnswer();
+    }
+    return;
+  }
+
+  if (state.session.config.answerMode === "multiple-choice" && !item.evaluation && /^[1-9]$/.test(event.key)) {
+    const index = Number(event.key) - 1;
+    if (index < item.choices.length) {
+      event.preventDefault();
+      answerWithChoice(index);
+    }
+  }
 }
 
 function handleTypingInput(event) {
@@ -874,6 +946,7 @@ function renderResultsScreen() {
   const total = state.session?.items.length ?? 0;
   const correct = state.session?.correctCount ?? 0;
   const mistakes = state.session?.mistakes ?? [];
+  const retryCount = getItemsToRetry().length;
   const accuracy = total ? Math.round((correct / total) * 100) : 0;
 
   screens.results.innerHTML = `
@@ -940,14 +1013,19 @@ function renderResultsScreen() {
     </div>
 
     <p class="mistake-note">
-      Start another round to practice again with the same file or switch to a new uploaded list.
+      ${retryCount ? "Retry the words you missed, or start" : "Start"} a new random round from the same list.
     </p>
 
     <div class="result-actions">
-      <button type="button" class="button button-primary" id="same-settings-button">Train again</button>
+      ${retryCount ? `<button type="button" class="button button-primary" id="retry-button">Retry ${retryCount} missed or hinted ${retryCount === 1 ? "word" : "words"}</button>` : ""}
+      <button type="button" class="button ${retryCount ? "button-secondary" : "button-primary"}" id="same-settings-button">New random round</button>
       <button type="button" class="button button-secondary" id="back-setup-button">Back to setup</button>
     </div>
   `;
+
+  screens.results.querySelector("#retry-button")?.addEventListener("click", () => {
+    startRetrySession();
+  });
 
   screens.results.querySelector("#same-settings-button").addEventListener("click", () => {
     startSession();
@@ -991,4 +1069,5 @@ function restoreSavedState() {
   }
 }
 
+document.addEventListener("keydown", handleExerciseShortcut);
 restoreSavedState();
