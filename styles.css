@@ -1,10 +1,11 @@
 :root {
-  color-scheme: light;
+  color-scheme: light dark;
   --page: #f6f5f1;
   --panel: #ffffff;
   --text: #1d2b28;
   --muted: #5e6e6a;
   --accent: #0b6e4f;
+  --button: #0b6e4f;
   --accent-strong: #064b36;
   --accent-soft: #dff1e8;
   --soft: #eff4f2;
@@ -17,8 +18,31 @@
   --serif: Georgia, "Times New Roman", serif;
 }
 
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #121816;
+    --panel: #1a2220;
+    --text: #e6ecea;
+    --muted: #a3b2ad;
+    --accent: #3fb489;
+    --button: #14805e;
+    --accent-strong: #8fdcbc;
+    --accent-soft: #1d3b31;
+    --soft: #26312e;
+    --danger: #f0a3a3;
+    --danger-soft: #3b2222;
+    --warning: #f0b98c;
+    --warning-soft: #3a2a1c;
+    --border: rgba(230, 236, 234, 0.24);
+  }
+}
+
 * {
   box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -136,7 +160,7 @@ summary {
 }
 
 .button-primary {
-  background: var(--accent);
+  background: var(--button);
   color: #fff;
 }
 
@@ -144,9 +168,15 @@ summary {
   background: var(--soft);
 }
 
-.button-ghost {
-  background: transparent;
-  color: var(--accent-strong);
+.button-row {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 10px;
+}
+
+.button-row .button {
+  padding: 13px 10px;
 }
 
 .chip-button {
@@ -411,6 +441,8 @@ textarea {
 }
 
 .choice-button:disabled {
+  /* Lets a tap anywhere, including on a choice, move on. */
+  pointer-events: none;
   color: var(--muted);
   cursor: default;
 }
@@ -463,6 +495,11 @@ textarea {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+
+/* Keep "Show answer" away from "Show a letter". */
+.word-help {
+  justify-content: space-between;
 }
 
 .letter-words {
@@ -530,9 +567,13 @@ textarea {
 
 /* Results */
 
-.result-actions {
-  display: grid;
-  gap: 10px;
+#screen-results {
+  grid-template-rows: auto auto auto 1fr auto;
+  align-content: stretch;
+}
+
+#screen-results .end-button {
+  justify-self: start;
 }
 
 .mistake-list {

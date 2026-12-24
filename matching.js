@@ -56,15 +56,26 @@ function toMatchKey(text) {
     .replace(/^(?:the|an?|to) (?=\S)/, "");
 }
 
-function getAcceptedKeys(cells) {
-  const keys = cells.flatMap((cell) =>
-    [cell, ...splitAlternatives(cell)].flatMap((text) => [
-      toMatchKey(text),
-      toMatchKey(removeBracketed(text)),
-      toMatchKey(text.replace(/[()]/g, "")),
-    ])
-  );
-  return [...new Set(keys)].filter(Boolean);
+// Every accepted spelling, as a list of { key, text }.
+function getAcceptedForms(cells) {
+  return cells
+    .flatMap((cell) => [cell, ...splitAlternatives(cell)])
+    .flatMap((text) => [text, removeBracketed(text), text.replace(/[()]/g, "")])
+    .map((text) => ({ key: toMatchKey(text), text: text.trim() }))
+    .filter(({ key }) => key);
+}
+
+function getLeadingWord(key) {
+  return key.match(LEADING_WORD)?.[0].trim() ?? "";
+}
+
+function describeLeadingWord(userKey, form) {
+  const used = getLeadingWord(userKey);
+  const expected = getLeadingWord(form.key);
+  if (!expected) {
+    return `Your list has it without "${used}".`;
+  }
+  return used ? `It's ${form.text}, not ${used}.` : `Don't forget "${expected}": ${form.text}.`;
 }
 
 // The text that letter hints spell out.
@@ -96,21 +107,27 @@ function foldUmlauts(text) {
   return text.replaceAll("ä", "ae").replaceAll("ö", "oe").replaceAll("ü", "ue").replaceAll("ß", "ss");
 }
 
-// Returns { verdict: "correct" | "almost" | "incorrect", hint }.
+// Returns { verdict: "correct" | "almost" | "incorrect", hint, shownAnswer },
+// where shownAnswer is the answer text the hint already contains, if any.
 function matchWholeWord(userAnswer, cells) {
   const userKey = toMatchKey(userAnswer);
-  const accepted = getAcceptedKeys(cells);
+  const accepted = getAcceptedForms(cells);
   if (!userKey) {
     return { verdict: "incorrect", hint: "" };
   }
-  if (accepted.includes(userKey)) {
+  if (accepted.some(({ key }) => key === userKey)) {
     return { verdict: "correct", hint: "" };
   }
 
   const userWord = userKey.replace(LEADING_WORD, "");
-  const words = accepted.map((key) => key.replace(LEADING_WORD, ""));
-  if (words.includes(userWord)) {
-    return { verdict: "almost", hint: "The word is right, but check what comes before it." };
+  const words = accepted.map(({ key }) => key.replace(LEADING_WORD, ""));
+  const sameWord = accepted[words.indexOf(userWord)];
+  if (sameWord) {
+    return {
+      verdict: "almost",
+      hint: describeLeadingWord(userKey, sameWord),
+      shownAnswer: getLeadingWord(sameWord.key) ? sameWord.text : undefined,
+    };
   }
   const isClose = words.some((word) => {
     const allowed = word.length >= 8 ? 2 : word.length >= 4 ? 1 : 0;
@@ -129,5 +146,8 @@ function getSpecialLetters(answers) {
   if ([..."äöüß"].some((letter) => letters.has(letter))) {
     [..."äöüß"].forEach((letter) => letters.add(letter));
   }
-  return [...letters].sort((a, b) => a.localeCompare(b, "de")).slice(0, 20);
+  // Alphabetical, with ß last as on a German keyboard row: ä ö ü ß.
+  return [...letters]
+    .sort((a, b) => (a === "ß") - (b === "ß") || a.localeCompare(b, "de"))
+    .slice(0, 20);
 }

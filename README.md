@@ -22,7 +22,8 @@ because the home-screen app does not share saved data with Safari.
 
 ### Answer modes
 
-- **Multiple choice:** pick one of up to five answers.
+- **Multiple choice:** pick one of up to five answers. After a correct answer the next
+  word appears by itself after about a second, or as soon as you tap the screen.
 - **Whole word:** any one of several translations separated by `;` or `/` is
   enough, and text in brackets is optional. So are `the`, `a`, `an` and `to` at the start.
   A small typo or a wrong or missing German article counts as "almost right": it does not raise

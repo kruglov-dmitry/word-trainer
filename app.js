@@ -36,6 +36,14 @@ const state = {
 
 const announcer = document.querySelector("#announcer");
 
+// How long a correct choice stays on screen before the next word appears.
+const AUTO_ADVANCE_MS = 1000;
+const AUTO_ADVANCE_LONG_MS = 2500;
+// Taps this soon after a screen change were meant for the previous screen.
+const TAP_GUARD_MS = 300;
+let autoAdvanceTimer = null;
+let ignoreChoiceTapsUntil = 0;
+
 let typingInputs = [];
 // The letter box that "Show a letter" applies to.
 let activeSlot = null;
@@ -193,11 +201,26 @@ function parseDataset(text, sourceLabel, isCsv = false) {
   };
 }
 
+function isRoundOpen() {
+  return !screens.exercise.classList.contains("hidden");
+}
+
 function showScreen(screenName) {
+  clearTimeout(autoAdvanceTimer);
+  autoAdvanceTimer = null;
   Object.entries(screens).forEach(([name, element]) => {
     element.classList.toggle("hidden", name !== screenName);
   });
   window.scrollTo(0, 0);
+
+  // A round has its own history entry, so a phone's Back button ends the round
+  // instead of leaving the app.
+  const inRoundEntry = Boolean(history.state?.round);
+  if (screenName === "exercise" && !inRoundEntry) {
+    history.pushState({ round: true }, "");
+  } else if (screenName !== "exercise" && inRoundEntry) {
+    history.back();
+  }
 }
 
 function normalizeForComparison(value) {
@@ -300,6 +323,7 @@ function beginSession(config, items) {
     remaining: [],
   };
 
+  writeStored("typed", null);
   initializeTypingState();
   // Show first: a hidden input cannot take focus.
   showScreen("exercise");
@@ -358,7 +382,7 @@ function initializeTypingState() {
   activeSlot = null;
 }
 
-function loadWords(text, sourceLabel, { isCsv = false, pasteText = "" } = {}) {
+function loadWords(text, sourceLabel, { isCsv = false, pasteText = "", isSample = false } = {}) {
   state.pasteText = pasteText;
 
   if (text.includes("\uFFFD")) {
@@ -380,7 +404,7 @@ function loadWords(text, sourceLabel, { isCsv = false, pasteText = "" } = {}) {
   }
 
   state.dataset = parsed.entries;
-  state.datasetMeta = parsed.meta;
+  state.datasetMeta = { ...parsed.meta, isSample };
   state.pasteText = "";
   const saved = writeStored("list", { entries: state.dataset, meta: state.datasetMeta });
   renderSetupScreen(
@@ -394,17 +418,20 @@ function loadWords(text, sourceLabel, { isCsv = false, pasteText = "" } = {}) {
 }
 
 function renderListSources() {
+  const buttonStyle = state.dataset.length ? "button-secondary" : "button-primary";
   return `
-    <label class="button button-secondary file-button">
-      Upload a file
-      <input id="upload-file" type="file" class="visually-hidden" accept=".txt,.tsv,.csv,text/plain,text/csv,text/tab-separated-values" />
-    </label>
+    <div class="button-row">
+      <button type="button" class="button ${buttonStyle}" id="paste-toggle" aria-expanded="${Boolean(state.pasteText)}" aria-controls="paste-panel">Paste words</button>
+      <label class="button ${buttonStyle} file-button">
+        Upload a file
+        <input id="upload-file" type="file" class="visually-hidden" accept=".txt,.tsv,.csv,text/plain,text/csv,text/tab-separated-values" />
+      </label>
+    </div>
 
-    <details ${state.pasteText ? "open" : ""}>
-      <summary>Paste words</summary>
+    <div id="paste-panel" ${state.pasteText ? "" : "hidden"}>
       <textarea id="paste-text" rows="5" aria-label="Words to paste" placeholder="der Apfel = the apple">${escapeHtml(state.pasteText)}</textarea>
-      <button type="button" class="button button-secondary" id="paste-button">Use these words</button>
-    </details>
+      <button type="button" class="button button-primary" id="paste-button">Use these words</button>
+    </div>
 
     <p class="help-text">One pair per line: <code>word - translation</code>, <code>word = translation</code> or separated by a tab.</p>
 
@@ -482,9 +509,18 @@ function renderOptions(name, legend, options, selected, className = "") {
   `;
 }
 
+// A pair short enough to show both directions in full on a phone.
+function getExamplePair() {
+  const length = (entry) => Math.max(entry.first.length, entry.second.length);
+  return (
+    state.dataset.find((entry) => length(entry) >= 4 && length(entry) <= 12) ??
+    state.dataset.reduce((best, entry) => (length(entry) < length(best) ? entry : best))
+  );
+}
+
 function renderSettings() {
   const total = state.dataset.length;
-  const [example] = state.dataset;
+  const example = getExamplePair();
   const counts = WORD_COUNTS.filter((count) => count < total);
   // A saved choice that does not fit this list falls back to the closest option.
   const selectedCount = counts.includes(Number(state.setup.wordCount))
@@ -562,6 +598,10 @@ function renderSetupScreen(status = null) {
   });
 
   screens.setup.querySelector("#remove-list-button").addEventListener("click", () => {
+    const { sourceLabel, validLines } = state.datasetMeta;
+    if (!confirm(`Remove "${sourceLabel}" (${validLines} word pairs) from this browser?`)) {
+      return;
+    }
     state.dataset = [];
     writeStored("list", null);
     renderSetupScreen();
@@ -584,6 +624,16 @@ function bindListSourceEvents() {
     }
   });
 
+  const pasteToggle = screens.setup.querySelector("#paste-toggle");
+  pasteToggle.addEventListener("click", () => {
+    const panel = screens.setup.querySelector("#paste-panel");
+    panel.hidden = !panel.hidden;
+    pasteToggle.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) {
+      pasteInput.focus();
+    }
+  });
+
   screens.setup.querySelector("#paste-button").addEventListener("click", () => {
     loadWords(pasteInput.value, "Pasted words", { pasteText: pasteInput.value });
   });
@@ -591,7 +641,12 @@ function bindListSourceEvents() {
   screens.setup.querySelectorAll("[data-sample-index]").forEach((button) => {
     button.addEventListener("click", () => {
       const sample = SAMPLE_LISTS[Number(button.dataset.sampleIndex)];
-      loadWords(sample.text, `Sample: ${sample.label}`);
+      const { sourceLabel, isSample } = state.datasetMeta;
+      const replacesOwnList = state.dataset.length > 0 && !isSample;
+      if (replacesOwnList && !confirm(`Replace "${sourceLabel}" with the sample list?`)) {
+        return;
+      }
+      loadWords(sample.text, `Sample: ${sample.label}`, { isSample: true });
     });
   });
 }
@@ -837,7 +892,9 @@ function bindExerciseEvents(item, validated) {
     const choiceButtons = screens.exercise.querySelectorAll("[data-choice-index]");
     choiceButtons.forEach((button) => {
       button.addEventListener("click", () => {
-        answerWithChoice(Number(button.dataset.choiceIndex));
+        if (performance.now() >= ignoreChoiceTapsUntil) {
+          answerWithChoice(Number(button.dataset.choiceIndex));
+        }
       });
     });
   }
@@ -852,8 +909,24 @@ function bindExerciseEvents(item, validated) {
 }
 
 function answerWithChoice(index) {
-  state.session.selectedChoice = getCurrentItem().choices[index];
+  const item = getCurrentItem();
+  state.session.selectedChoice = item.choices[index];
   validateCurrentAnswer();
+  if (item.evaluation.isCorrect) {
+    startAutoAdvance(item.otherAnswers.length ? AUTO_ADVANCE_LONG_MS : AUTO_ADVANCE_MS);
+  }
+}
+
+// Moves on after a pause, or as soon as the screen is tapped.
+function startAutoAdvance(delay) {
+  const startedAt = performance.now();
+  autoAdvanceTimer = setTimeout(goToNextItem, delay);
+  screens.exercise.querySelector(".exercise").addEventListener("click", (event) => {
+    const isButton = Boolean(event.target.closest("button"));
+    if (!isButton && performance.now() - startedAt >= TAP_GUARD_MS) {
+      goToNextItem();
+    }
+  });
 }
 
 function handleExerciseShortcut(event) {
@@ -1055,6 +1128,9 @@ function updateValidateButtonState() {
   if (button) {
     button.disabled = !canValidate();
   }
+  // Saved apart from the session, which can be too large to store on every key.
+  const { currentIndex, typedText, typingValue } = state.session;
+  writeStored("typed", { currentIndex, typedText, typingValue });
 }
 
 function evaluateAnswer(item, userAnswer) {
@@ -1073,9 +1149,10 @@ function validateCurrentAnswer(userAnswer = getUserAnswer()) {
     return;
   }
 
-  const { verdict, hint } = evaluateAnswer(item, userAnswer);
+  const { verdict, hint, shownAnswer } = evaluateAnswer(item, userAnswer);
   const isCorrect = verdict === "correct";
   const revealed = item.revealedPositions.length;
+  const correctAnswer = shownAnswer === item.answer ? "" : ` Correct answer: ${item.answer}.`;
   const alsoCorrect = item.otherAnswers.length ? ` Also correct: ${item.otherAnswers.join(" | ")}` : "";
 
   item.evaluation = {
@@ -1102,7 +1179,7 @@ function validateCurrentAnswer(userAnswer = getUserAnswer()) {
     });
     state.session.feedback = {
       verdict,
-      message: `${verdict === "almost" ? `Almost. ${hint}` : "Incorrect."} Correct answer: ${item.answer}.${alsoCorrect}`,
+      message: `${verdict === "almost" ? `Almost. ${hint}` : "Incorrect."}${correctAnswer}${alsoCorrect}`,
     };
   }
 
@@ -1115,6 +1192,9 @@ function goToNextItem() {
     return;
   }
 
+  clearTimeout(autoAdvanceTimer);
+  autoAdvanceTimer = null;
+  ignoreChoiceTapsUntil = performance.now() + TAP_GUARD_MS;
   announcer.textContent = "";
   state.session.currentIndex += 1;
   if (state.session.currentIndex >= state.session.items.length) {
@@ -1143,17 +1223,21 @@ function renderResultsScreen() {
     wrongCount ? `${wrongCount} wrong` : "",
   ].filter(Boolean);
 
+  const secondaryButtons = [
+    remainingCount
+      ? `<button type="button" class="button button-secondary" id="continue-button">Continue, ${remainingCount} left</button>`
+      : "",
+    retryCount
+      ? `<button type="button" class="button button-secondary" id="same-settings-button">New round</button>`
+      : "",
+  ].filter(Boolean);
+
   screens.results.innerHTML = `
+    <button type="button" class="end-button" id="back-setup-button">‹ List and settings</button>
     <h1 class="screen-title">${correctCount} of ${total} correct · ${accuracy}%</h1>
     <p class="help-text">${details.length ? details.join(", ") : "No mistakes. Well done!"}</p>
 
-    <div class="result-actions">
-      ${retryCount ? `<button type="button" class="button button-primary" id="retry-button">Retry ${retryCount} ${retryCount === 1 ? "word" : "words"}</button>` : ""}
-      ${remainingCount ? `<button type="button" class="button button-secondary" id="continue-button">Continue, ${remainingCount} left</button>` : ""}
-      <button type="button" class="button ${retryCount ? "button-secondary" : "button-primary"}" id="same-settings-button">New round</button>
-      <button type="button" class="button button-ghost" id="back-setup-button">Change list or settings</button>
-    </div>
-
+    <div>
     ${
       mistakes.length
         ? `
@@ -1173,6 +1257,16 @@ function renderResultsScreen() {
         `
         : ""
     }
+    </div>
+
+    <div class="action-bar is-sticky">
+      ${
+        retryCount
+          ? `<button type="button" class="button button-primary" id="retry-button">Retry ${retryCount} ${retryCount === 1 ? "word" : "words"}</button>`
+          : `<button type="button" class="button button-primary" id="same-settings-button">New round</button>`
+      }
+      ${secondaryButtons.length ? `<div class="button-row">${secondaryButtons.join("")}</div>` : ""}
+    </div>
   `;
 
   const onClick = (id, handler) => screens.results.querySelector(id)?.addEventListener("click", handler);
@@ -1199,6 +1293,11 @@ function restoreSavedState() {
 
   try {
     state.session = session;
+    const typed = readStored("typed");
+    if (typed?.currentIndex === session.currentIndex && !getCurrentItem()?.evaluation) {
+      session.typedText = typed.typedText;
+      session.typingValue = typed.typingValue;
+    }
     const finished = session.currentIndex >= session.items.length;
     showScreen(finished ? "results" : "exercise");
     if (finished) {
@@ -1214,6 +1313,11 @@ function restoreSavedState() {
 }
 
 document.addEventListener("keydown", handleExerciseShortcut);
+window.addEventListener("popstate", (event) => {
+  if (!event.state?.round && isRoundOpen()) {
+    endSession();
+  }
+});
 restoreSavedState();
 
 // Offline support on the published site only, so local edits are never cached.
